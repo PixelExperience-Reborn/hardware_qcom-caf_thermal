@@ -39,6 +39,7 @@ SPDX-License-Identifier: BSD-3-Clause-Clear */
 
 #include <unordered_map>
 #include <android-base/logging.h>
+#include <android-base/properties.h>
 #include <aidl/android/hardware/thermal/BnThermal.h>
 
 #include "thermalData.h"
@@ -960,6 +961,53 @@ namespace thermal {
 			[SHUTDOWN] = 95000,
 			},
 			true,
+		},
+	};
+
+	/*
+	 * Xiaomi mondrian (Redmi K60, POCO F5 Pro) on cape: no xo-therm, so the
+	 * skin sensor of waipio_specific is not there. Its board thermistors are
+	 * the ADC channels below, and the stock OS (OS3.0.8.0) takes their
+	 * weighted sum as the board temperature (the VIRTUAL-SENSOR of its
+	 * thermal configuration: these weights, out of 1000, and 3246 mC). It is
+	 * read here the same way, with the skin thresholds of waipio_specific.
+	 * These thermistors have one 125 C trip each and send no trip event, so
+	 * the sensor is sampled, every 5 s as the virtual skin sensors above.
+	 */
+	std::vector<struct target_therm_cfg>  mondrian_specific = {
+		{
+			TemperatureType::BCL_CURRENT,
+			{ "pm8350b-ibat-lvl0" },
+			"ibat",
+			{
+			[SEVERE] = 6000,
+			[SHUTDOWN] = 7500,
+			},
+			true,
+		},
+		{
+			TemperatureType::SKIN,
+			{ "quiet_therm" },
+			"skin",
+			{
+			[LIGHT] = 36500,
+			[MODERATE] = 40000,
+			[SEVERE] = 46500,
+			[CRITICAL] = 50000,
+			[EMERGENCY] = 55000,
+			[SHUTDOWN] = 95000,
+			},
+			true,
+			true,
+			true,
+			{ "battery", "pa_therm0", "pa_therm1", "quiet_therm",
+			  "wireless_therm", "charger_therm0", "wifi_therm", "cpu_therm" },
+			{ 0.378, 0.400, -0.400, 0.343, 0.098, 0.008, -0.164, 0.196 },
+			"quiet_therm",
+			-273000,	/* below any reading: always sampled */
+			-273000,
+			3246,
+			5000,
 		},
 	};
 
@@ -3120,13 +3168,28 @@ namespace thermal {
 		{639, std::make_pair(1, sun_profile1)},
 	};
 
+	/*
+	 * Boards whose thermistors are not those of the reference design of their
+	 * SoC, by ro.product.vendor.device: their configuration takes the place of
+	 * msm_soc_specific.
+	 */
+	const std::unordered_map<std::string, std::vector<struct target_therm_cfg>>
+	board_specific = {
+		{"mondrian", mondrian_specific},
+	};
+
 	std::vector<struct target_therm_cfg> add_target_config(
 			int socID, int lp,
 			std::vector<struct target_therm_cfg> conf)
 	{
 		std::vector<struct target_therm_cfg> targetConf;
+		auto board = board_specific.find(::android::base::GetProperty(
+				"ro.product.vendor.device", ""));
 
-		if (msm_soc_specific.find(socID) != msm_soc_specific.end()) {
+		if (board != board_specific.end()) {
+			conf.insert(conf.end(), board->second.begin(),
+					board->second.end());
+		} else if (msm_soc_specific.find(socID) != msm_soc_specific.end()) {
 			targetConf = (msm_soc_specific.find(socID))->second;
 
 			conf.insert(conf.end(), targetConf.begin(),
